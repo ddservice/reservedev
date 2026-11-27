@@ -6,3 +6,4 @@ export * from './monitor-engine.js';
 export * from './cart-orchestrator.js';
 export * from './nature-engine.js';
 export * from './ai-optional.js';
+export * from './scheduler.js';

@@ -1,0 +1,37 @@
+services:
+  web:
+    build:
+      context: .
+      target: web
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - RESERVE_DB_PATH=/app/data/reserve.db
+      - RESERVE_SESSION_SECRET=${RESERVE_SESSION_SECRET:-change-this-session-secret-in-production}
+      - RESERVE_ADMIN_USER=${RESERVE_ADMIN_USER:-admin}
+      - RESERVE_ADMIN_PASSWORD=${RESERVE_ADMIN_PASSWORD:-reserve-local-2026}
+      - RESERVE_LIVE_NETWORK=${RESERVE_LIVE_NETWORK:-false}
+      - AI_PROVIDER=none
+    volumes:
+      - reserve_data:/app/data
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      target: worker
+    depends_on:
+      - web
+    environment:
+      - NODE_ENV=production
+      - RESERVE_DB_PATH=/app/data/reserve.db
+      - RESERVE_LIVE_NETWORK=${RESERVE_LIVE_NETWORK:-false}
+      - RESERVE_POLL_INTERVAL_MS=120000
+      - AI_PROVIDER=none
+    volumes:
+      - reserve_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  reserve_data:

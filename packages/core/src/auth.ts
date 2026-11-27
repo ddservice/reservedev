@@ -35,6 +35,7 @@ export function verifySessionToken(token: string, secret = getSessionSecret()): 
   if (dot <= 0) return null;
   const sessionId = token.slice(0, dot);
   const providedSig = token.slice(dot + 1);
+  if (!/^[0-9a-f]{64}$/i.test(providedSig)) return null;
   const expectedSig = crypto.createHmac('sha256', secret).update(sessionId).digest('hex');
   const a = Buffer.from(providedSig, 'hex');
   const b = Buffer.from(expectedSig, 'hex');

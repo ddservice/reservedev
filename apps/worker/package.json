@@ -1,0 +1,19 @@
+{
+  "name": "@reserve/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@reserve/adapters-nature": "*",
+    "@reserve/adapters-playstation": "*",
+    "@reserve/contracts": "*",
+    "@reserve/core": "*",
+    "@reserve/db": "*",
+    "playwright": "^1.65.1"
+  }
+}

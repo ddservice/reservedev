@@ -1,0 +1,46 @@
+{
+  "name": "reserve-monorepo",
+  "private": true,
+  "version": "0.1.0",
+  "description": "RESERVE — Self-hosted Thai product monitoring, assisted cart, and nature reservation console",
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm --workspace @reserve/web run dev",
+    "dev:worker": "npm --workspace @reserve/worker run dev",
+    "build": "npm --workspace @reserve/contracts run build && npm --workspace @reserve/db run build && npm --workspace @reserve/core run build && npm --workspace @reserve/adapters-playstation run build && npm --workspace @reserve/adapters-nature run build && npm --workspace @reserve/worker run build && npm --workspace @reserve/web run build",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit -p tsconfig.typecheck.json",
+    "test": "vitest run tests/unit",
+    "test:unit": "vitest run tests/unit",
+    "test:integration": "vitest run tests/integration",
+    "test:contracts": "vitest run tests/contracts",
+    "test:security": "vitest run tests/security",
+    "test:e2e": "playwright test --project=e2e",
+    "test:a11y": "playwright test --project=a11y",
+    "test:responsive": "playwright test --project=responsive",
+    "skills:sync": "node scripts/skills-sync.mjs",
+    "skills:validate": "node scripts/skills-validate.mjs",
+    "backup": "node scripts/backup-db.mjs",
+    "restore": "node scripts/restore-db.mjs"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.65.1",
+    "@types/node": "^24.0.0",
+    "eslint": "^10.15.0",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "zod": "^4.3.0"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  }
+}

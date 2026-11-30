@@ -237,8 +237,17 @@ export class ReserveDatabase {
         updated_at TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS domain_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        type TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        emitted_at TEXT NOT NULL
+      );
+
       INSERT OR IGNORE INTO schema_migrations (version, applied_at)
       VALUES (1, datetime('now'));
+      INSERT OR IGNORE INTO schema_migrations (version, applied_at)
+      VALUES (2, datetime('now'));
     `);
   }
 
@@ -970,5 +979,49 @@ export class ReserveDatabase {
     const out: Record<string, string> = {};
     for (const r of rows) out[r.key] = r.value;
     return out;
+  }
+
+  // --- Cross-process domain event outbox (worker -> web SSE) ---
+  private outboxInsertsSincePrune = 0;
+
+  insertDomainEvent(event: { type: string; payload: unknown; emittedAt: string }): number {
+    const result = this.sqlite
+      .prepare('INSERT INTO domain_events (type, payload, emitted_at) VALUES (?, ?, ?)')
+      .run(event.type, JSON.stringify(event.payload ?? null), event.emittedAt);
+    this.outboxInsertsSincePrune += 1;
+    if (this.outboxInsertsSincePrune >= 200) {
+      this.outboxInsertsSincePrune = 0;
+      this.pruneDomainEvents(new Date(Date.now() - 24 * 3600 * 1000).toISOString());
+    }
+    return Number(result.lastInsertRowid);
+  }
+
+  latestDomainEventId(): number {
+    const row = this.sqlite.prepare('SELECT MAX(id) AS id FROM domain_events').get() as
+      | { id: number | null }
+      | undefined;
+    return row?.id ?? 0;
+  }
+
+  listDomainEventsAfter(
+    afterId: number,
+    limit = 200,
+  ): Array<{ id: number; type: string; payload: unknown; emittedAt: string }> {
+    const rows = this.sqlite
+      .prepare('SELECT * FROM domain_events WHERE id > ? ORDER BY id ASC LIMIT ?')
+      .all(afterId, limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => {
+      let payload: unknown = null;
+      try {
+        payload = JSON.parse(String(r.payload));
+      } catch {
+        payload = null;
+      }
+      return { id: Number(r.id), type: String(r.type), payload, emittedAt: String(r.emitted_at) };
+    });
+  }
+
+  pruneDomainEvents(olderThanIso: string): void {
+    this.sqlite.prepare('DELETE FROM domain_events WHERE emitted_at < ?').run(olderThanIso);
   }
 }

@@ -30,7 +30,7 @@ export async function POST(req: Request): Promise<NextResponse> {
   }
   if (parsed.data.kind === 'nature_poll') {
     const res = await auth.runtime.runNaturePollCycle(
-      parsed.data.monthIso ?? '2026-12',
+      parsed.data.monthIso ?? auth.runtime.getNatureMonthsToPoll()[0] ?? '2026-12',
       auth.user.id,
       ctx,
     );

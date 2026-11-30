@@ -73,7 +73,7 @@ test.describe('RESERVE Web App Verification', () => {
     // System Settings + SSRF Error Banner verification
     await page.getByLabel('Workspace navigation').getByRole('button', { name: 'System Settings' }).click();
     await expect(page.getByRole('heading', { name: 'System Settings' })).toBeVisible();
-    await page.getByPlaceholder(/hooks\.example\.com/i).fill('http://127.0.0.1:9999/hook');
+    await page.getByPlaceholder(/ntfy\.sh/i).fill('http://127.0.0.1:9999/hook');
     await page.getByRole('button', { name: 'Save Settings' }).click();
     await expect(
       page.getByRole('alert').filter({ hasText: /Blocked private or loopback host/i }),

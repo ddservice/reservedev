@@ -102,19 +102,27 @@ export function ReserveShell({ initialState }: { initialState: ReserveAppState }
 
   useEffect(() => {
     const es = new EventSource('/api/events');
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
     es.onopen = () => setSseStatus('live');
     es.onmessage = (evt) => {
       try {
         const parsed = JSON.parse(evt.data) as { type?: string };
-        if (parsed.type && parsed.type !== 'connected') {
-          void refreshState();
+        if (parsed.type && parsed.type !== 'connected' && !refreshTimer) {
+          // A worker cycle emits a burst of events; coalesce them into one refresh.
+          refreshTimer = setTimeout(() => {
+            refreshTimer = null;
+            void refreshState();
+          }, 500);
         }
       } catch {
         // Ignore malformed SSE payload
       }
     };
     es.onerror = () => setSseStatus('offline');
-    return () => es.close();
+    return () => {
+      if (refreshTimer) clearTimeout(refreshTimer);
+      es.close();
+    };
   }, [refreshState]);
 
   function toggleTheme() {
@@ -942,16 +950,33 @@ export function ReserveShell({ initialState }: { initialState: ReserveAppState }
                   </label>
                   <label className="block">
                     <span className="mb-1 block" style={{ color: 'var(--text-secondary)' }}>
-                      Optional Webhook URL (SSRF-protected public HTTPS)
+                      Alert Webhook URL (Discord, Slack, Telegram sendMessage, ntfy, or generic JSON)
                     </span>
-                    <input
-                      type="url"
-                      value={webhookUrl}
-                      onChange={(e) => setWebhookUrl(e.target.value)}
-                      placeholder="https://hooks.example.com/reserve"
-                      className="w-full rounded-[6px] border px-2.5 py-1.5"
-                      style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-window)' }}
-                    />
+                    <div className="flex gap-2">
+                      <input
+                        type="url"
+                        value={webhookUrl}
+                        onChange={(e) => setWebhookUrl(e.target.value)}
+                        placeholder="https://ntfy.sh/your-private-topic"
+                        className="w-full rounded-[6px] border px-2.5 py-1.5"
+                        style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-window)' }}
+                      />
+                      <button
+                        type="button"
+                        disabled={!signedIn || webhookUrl.trim() === ''}
+                        onClick={async () => {
+                          const res = await apiPost('/api/settings', {
+                            testWebhook: true,
+                            webhook_url: webhookUrl,
+                          });
+                          if (res) setStatusMessage(`Test notification delivered (HTTP ${String(res.status)}).`);
+                        }}
+                        className="shrink-0 rounded-[6px] border px-3 py-1.5 font-medium disabled:opacity-50"
+                        style={{ borderColor: 'var(--border-strong)' }}
+                      >
+                        Send Test
+                      </button>
+                    </div>
                   </label>
                   <div className="flex items-center justify-between pt-1">
                     <span style={{ color: 'var(--text-secondary)' }}>Runtime AI: Disabled (optional)</span>

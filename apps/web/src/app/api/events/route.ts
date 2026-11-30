@@ -1,38 +1,53 @@
-import { reserveEventBus, type ReserveDomainEvent } from '@reserve/core';
 import { getReserveRuntime } from '@/lib/server';
 
 export const dynamic = 'force-dynamic';
 
+const OUTBOX_POLL_MS = 1500;
+
+/**
+ * Server-Sent Events stream backed by the SQLite `domain_events` outbox, so events
+ * produced by the separate worker process reach the browser as well as events
+ * produced inside the web process.
+ */
 export async function GET(req: Request): Promise<Response> {
-  await getReserveRuntime();
+  const { db } = await getReserveRuntime();
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream({
     start(controller) {
-      const send = (event: ReserveDomainEvent | { type: string; payload: unknown }) => {
+      let closed = false;
+      const write = (chunk: string) => {
+        if (closed) return;
         try {
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+          controller.enqueue(encoder.encode(chunk));
         } catch {
-          // Stream closed
+          closed = true;
         }
       };
+      const send = (event: { type: string; payload: unknown; emittedAt?: string }) =>
+        write(`data: ${JSON.stringify(event)}\n\n`);
 
       send({ type: 'connected', payload: { at: new Date().toISOString() } });
 
-      const onEvent = (evt: ReserveDomainEvent) => send(evt);
-      reserveEventBus.on('domain_event', onEvent);
-
-      const keepAlive = setInterval(() => {
+      let lastId = db.latestDomainEventId();
+      const poll = setInterval(() => {
+        if (closed) return;
         try {
-          controller.enqueue(encoder.encode(': heartbeat\n\n'));
-        } catch {
-          clearInterval(keepAlive);
+          for (const evt of db.listDomainEventsAfter(lastId, 200)) {
+            lastId = evt.id;
+            send({ type: evt.type, payload: evt.payload, emittedAt: evt.emittedAt });
+          }
+        } catch (err) {
+          console.error('[RESERVE] SSE outbox poll failed:', err);
         }
-      }, 20000);
+      }, OUTBOX_POLL_MS);
+
+      const keepAlive = setInterval(() => write(': heartbeat\n\n'), 20000);
 
       req.signal.addEventListener('abort', () => {
+        closed = true;
+        clearInterval(poll);
         clearInterval(keepAlive);
-        reserveEventBus.off('domain_event', onEvent);
         try {
           controller.close();
         } catch {

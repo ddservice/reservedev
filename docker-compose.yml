@@ -11,7 +11,9 @@ services:
       - RESERVE_SESSION_SECRET=${RESERVE_SESSION_SECRET:-change-this-session-secret-in-production}
       - RESERVE_ADMIN_USER=${RESERVE_ADMIN_USER:-admin}
       - RESERVE_ADMIN_PASSWORD=${RESERVE_ADMIN_PASSWORD:-reserve-local-2026}
-      - RESERVE_LIVE_NETWORK=${RESERVE_LIVE_NETWORK:-false}
+      - RESERVE_LIVE_NETWORK=${RESERVE_LIVE_NETWORK:-true}
+      - RESERVE_WEBHOOK_ALLOW_PRIVATE=${RESERVE_WEBHOOK_ALLOW_PRIVATE:-false}
+      - RESERVE_COOKIE_SECURE=${RESERVE_COOKIE_SECURE:-false}
       - AI_PROVIDER=none
     volumes:
       - reserve_data:/app/data
@@ -26,8 +28,9 @@ services:
     environment:
       - NODE_ENV=production
       - RESERVE_DB_PATH=/app/data/reserve.db
-      - RESERVE_LIVE_NETWORK=${RESERVE_LIVE_NETWORK:-false}
-      - RESERVE_POLL_INTERVAL_MS=120000
+      - RESERVE_LIVE_NETWORK=${RESERVE_LIVE_NETWORK:-true}
+      - RESERVE_POLL_INTERVAL_MS=${RESERVE_POLL_INTERVAL_MS:-120000}
+      - RESERVE_WEBHOOK_ALLOW_PRIVATE=${RESERVE_WEBHOOK_ALLOW_PRIVATE:-false}
       - AI_PROVIDER=none
     volumes:
       - reserve_data:/app/data

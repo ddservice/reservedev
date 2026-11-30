@@ -111,6 +111,7 @@ describe('Adapter Contracts: Omkoi Nature Reservation', () => {
         updatedAt: new Date().toISOString(),
       },
       days,
+      '2026-11-27',
     );
 
     expect(preflight.status).toBe('paused_human_verification');

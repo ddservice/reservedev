@@ -196,8 +196,63 @@ export function buildOmkoiMonthCalendar(
   return days;
 }
 
+/** Today's date in Thailand (UTC+7) as YYYY-MM-DD. */
+export function thailandToday(nowMs = Date.now()): string {
+  return new Date(nowMs + 7 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+/**
+ * Reads remaining seats from the public, read-only
+ * `GET /api/omkoi/reservation/check-qty-people?start_date=YYYY-MM-DD` response.
+ * `qty_reserve` is what the official booking page shows as still bookable.
+ * Only the counts are used; reservation numbers in the response are discarded.
+ */
+export function parseOmkoiQuotaResponse(json: unknown): number | null {
+  const data = (json as { data?: Record<string, unknown> } | null)?.data;
+  if (!data) return null;
+  if (typeof data.qty_reserve === 'number' && Number.isFinite(data.qty_reserve)) {
+    return Math.max(0, Math.floor(data.qty_reserve));
+  }
+  if (typeof data.qty === 'number' && typeof data.qty_people === 'number') {
+    return Math.max(0, Math.floor(data.qty - data.qty_people));
+  }
+  return null;
+}
+
+export interface OmkoiAdapterOptions {
+  fetchImpl?: typeof fetch;
+  /** Delay between per-day quota requests, to stay polite to the sanctuary server. */
+  requestGapMs?: number;
+}
+
 export class OmkoiNatureReservationAdapter implements NatureReservationAdapter {
   public readonly id = 'omkoi';
+  private readonly fetchImpl: typeof fetch;
+  private readonly requestGapMs: number;
+
+  constructor(opts: OmkoiAdapterOptions = {}) {
+    this.fetchImpl = opts.fetchImpl ?? ((input, init) => fetch(input, init));
+    this.requestGapMs = opts.requestGapMs ?? 250;
+  }
+
+  async fetchDailyRemaining(
+    target: NatureReservationTarget,
+    date: string,
+    ctx: AdapterExecutionContext,
+  ): Promise<number | null> {
+    const origin = new URL(validateSafeHttpUrl(target.targetUrl)).origin;
+    const url = `${origin}/api/${encodeURIComponent(target.parkCode)}/reservation/check-qty-people?start_date=${encodeURIComponent(date)}`;
+    try {
+      const res = await this.fetchImpl(url, {
+        headers: { 'User-Agent': ctx.userAgent, Accept: 'application/json' },
+        signal: AbortSignal.timeout(ctx.timeoutMs),
+      });
+      if (!res.ok) return null;
+      return parseOmkoiQuotaResponse(await res.json());
+    } catch {
+      return null;
+    }
+  }
 
   async inspectAvailability(
     target: NatureReservationTarget,
@@ -245,7 +300,22 @@ export class OmkoiNatureReservationAdapter implements NatureReservationAdapter {
       : 0;
     const registrationOpen = Date.now() >= opensAt;
 
-    const days = buildOmkoiMonthCalendar(updatedTarget, monthIso, nowIso);
+    let days = buildOmkoiMonthCalendar(updatedTarget, monthIso, nowIso);
+
+    // Live per-day quota: only for open, not-yet-past days, and only with live network.
+    if (ctx.allowLiveNetwork && !htmlOverride && registrationOpen) {
+      const today = thailandToday();
+      const overrides: Record<string, number> = {};
+      const candidates = days.filter((d) => d.status === 'open' && d.date >= today);
+      for (const [i, day] of candidates.entries()) {
+        if (i > 0 && this.requestGapMs > 0) await new Promise((r) => setTimeout(r, this.requestGapMs));
+        const remaining = await this.fetchDailyRemaining(updatedTarget, day.date, ctx);
+        if (remaining !== null) overrides[day.date] = remaining;
+      }
+      if (Object.keys(overrides).length > 0) {
+        days = buildOmkoiMonthCalendar(updatedTarget, monthIso, nowIso, overrides);
+      }
+    }
     updatedTarget.status = registrationOpen ? 'open_detected' : 'watching';
 
     return {
@@ -261,6 +331,7 @@ export class OmkoiNatureReservationAdapter implements NatureReservationAdapter {
     target: NatureReservationTarget,
     plan: NatureReservationPlan,
     days: NatureCalendarDay[],
+    today: string = thailandToday(),
   ): NaturePreflightResult {
     const candidateDates = [plan.preferredDate, ...plan.alternativeDates];
     const dayMap = new Map(days.map((d) => [d.date, d]));
@@ -278,10 +349,17 @@ export class OmkoiNatureReservationAdapter implements NatureReservationAdapter {
       };
     }
 
+    let unknownQuotaDates = 0;
     for (const date of candidateDates) {
+      if (date < today) continue;
       const day = dayMap.get(date);
       if (!day || day.status !== 'open') continue;
-      if (day.remainingQuota !== null && day.remainingQuota < plan.participantCount) continue;
+      // Unknown live quota is not availability: never claim a match without real seats.
+      if (day.remainingQuota === null) {
+        unknownQuotaDates += 1;
+        continue;
+      }
+      if (day.remainingQuota < plan.participantCount) continue;
 
       return {
         status: 'paused_human_verification',
@@ -298,11 +376,22 @@ export class OmkoiNatureReservationAdapter implements NatureReservationAdapter {
       };
     }
 
+    if (unknownQuotaDates > 0) {
+      return {
+        status: 'no_matching_quota',
+        matchedDate: null,
+        checklist: [
+          `Live daily quota is unknown for ${unknownQuotaDates} open candidate date(s); enable RESERVE_LIVE_NETWORK or check Step 3 manually.`,
+        ],
+        note: 'Candidate dates are open but the live quota could not be read; no match claimed.',
+      };
+    }
+
     return {
       status: 'no_matching_quota',
       matchedDate: null,
       checklist: [
-        'Preferred and alternative dates are currently full, closed (Wednesday), or out of season.',
+        'Preferred and alternative dates are currently full, closed (Wednesday), past, or out of season.',
       ],
       note: 'No preferred or alternative dates currently match available quota.',
     };

@@ -36,8 +36,15 @@ export class NatureReservationService {
     const matchedPlans: NatureReservationPlan[] = [];
     const now = new Date().toISOString();
 
+    // Evaluate against every stored month (plans may span months), with this poll's days freshest.
+    const freshDates = new Set(report.days.map((d) => d.date));
+    const allDays = [
+      ...this.db.listNatureCalendarDays(target.id).filter((d) => !freshDates.has(d.date)),
+      ...report.days,
+    ];
+
     for (const plan of plans) {
-      const preflight = adapter.preparePreflight(report.target, plan, report.days);
+      const preflight = adapter.preparePreflight(report.target, plan, allDays);
       const nextStatus: NatureReservationPlan['status'] =
         preflight.status === 'paused_human_verification'
           ? 'paused_human_verification'

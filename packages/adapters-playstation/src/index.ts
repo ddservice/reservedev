@@ -12,10 +12,17 @@ import type {
   StockStatus,
 } from '@reserve/contracts';
 import {
-  classifyPlayStationListing,
   sanitizeUntrustedText,
   validateSafeHttpUrl,
 } from '@reserve/core';
+import {
+  checkJsonLdStorefront,
+  checkMagentoStore,
+  checkShopifyStore,
+  RetailerFetcher,
+} from './retailers/stock.js';
+
+export * from './retailers/stock.js';
 
 export const PS5_TH_SEED_URL = 'https://www.playstation.com/th-th/ps5/buy-now/';
 
@@ -286,16 +293,20 @@ function buildListingsForRetailer(
     ];
   }
 
-  const classified = classifyPlayStationListing(`PlayStation 5 ${rule.name}`, storefrontUrl);
-  return [
-    {
-      variantSlug: classified.variantSlug,
-      title: `${rule.name} — PlayStation 5 Catalog`,
-      url: storefrontUrl,
-      category: 'console',
-      matchedConfidence: 0.88,
-    },
-  ];
+  // One listing per console variant. The standard listing keeps the bare storefront URL
+  // (stable id for existing databases); the others carry a `#variant=` marker that is
+  // stripped before fetching.
+  const consoleVariants = CANONICAL_PS5_TH_VARIANTS.filter((v) => v.category === 'console');
+  return consoleVariants.map((variant) => ({
+    variantSlug: variant.slug,
+    title: `${rule.name} — ${variant.name}`,
+    url:
+      variant.slug === 'ps5-standard-1tb'
+        ? storefrontUrl
+        : `${storefrontUrl.split('#')[0]}#variant=${variant.slug}`,
+    category: 'console' as const,
+    matchedConfidence: 0.9,
+  }));
 }
 
 export class PlayStationThailandDiscoveryAdapter implements ProductDiscoveryAdapter {
@@ -444,20 +455,51 @@ export function parseRetailerHtml(
   };
 }
 
+const VARIANT_SLUG_BY_ID = new Map(CANONICAL_PS5_TH_VARIANTS.map((v) => [v.id, v.slug]));
+
+/** Resolves which canonical variant a monitored listing tracks. */
+export function resolveListingVariantSlug(listing: Pick<MonitoredListing, 'productVariantId' | 'url'>): string {
+  const byId = VARIANT_SLUG_BY_ID.get(listing.productVariantId);
+  if (byId) return byId;
+  try {
+    const u = new URL(listing.url);
+    const fromHash = new URLSearchParams(u.hash.replace(/^#/, '')).get('variant');
+    if (fromHash) return fromHash;
+  } catch {
+    // fall through
+  }
+  return 'ps5-standard-1tb';
+}
+
+/** Removes RESERVE's own variant marker (`#variant=` / legacy `?variant=`) before fetching. */
+export function storefrontFetchUrl(listingUrl: string): string {
+  const u = new URL(listingUrl);
+  u.hash = '';
+  u.searchParams.delete('variant');
+  return u.toString();
+}
+
+type StockStrategy = 'shopify' | 'magento' | 'jsonld';
+
+const DOMAIN_STRATEGIES: Record<string, StockStrategy> = {
+  'store.sony.co.th': 'shopify',
+  'www.dotlife.store': 'magento',
+  'www.powerbuy.co.th': 'jsonld',
+  'www.bnn.in.th': 'jsonld',
+  'monline.com': 'jsonld',
+  'www.ais.th': 'jsonld',
+};
+
 export class ThailandRetailerMonitorAdapter implements RetailerMonitorAdapter {
   public readonly id = 'th-retailers';
+  private readonly fetcher: RetailerFetcher;
 
-  private readonly supportedDomains = new Set([
-    'store.sony.co.th',
-    'www.powerbuy.co.th',
-    'www.bnn.in.th',
-    'monline.com',
-    'www.dotlife.store',
-    'www.ais.th',
-  ]);
+  constructor(fetchImpl?: typeof fetch) {
+    this.fetcher = new RetailerFetcher(fetchImpl);
+  }
 
   supportsDomain(domain: string): boolean {
-    return this.supportedDomains.has(domain.toLowerCase());
+    return domain.toLowerCase() in DOMAIN_STRATEGIES;
   }
 
   async checkListing(
@@ -470,29 +512,32 @@ export class ThailandRetailerMonitorAdapter implements RetailerMonitorAdapter {
       return {
         status: listing.currentStatus,
         priceThb: listing.currentPriceThb,
-        latencyMs: 12,
-        rawEvidence: 'Offline deterministic check mode (allowLiveNetwork=false)',
+        latencyMs: 0,
+        rawEvidence: 'Offline mode (RESERVE_LIVE_NETWORK is not true): no request sent, status unchanged',
         error: null,
       };
     }
 
+    const url = new URL(listing.url);
+    const strategy = DOMAIN_STRATEGIES[url.hostname.toLowerCase()] ?? 'jsonld';
+    const variantSlug = resolveListingVariantSlug(listing);
+
     try {
-      const res = await fetch(listing.url, {
-        headers: {
-          'User-Agent': ctx.userAgent,
-          'Accept-Language': 'th-TH,th;q=0.9,en;q=0.8',
-        },
-        signal: AbortSignal.timeout(ctx.timeoutMs),
-      });
-      const html = await res.text();
-      return parseRetailerHtml(html, res.status, Date.now() - start);
+      switch (strategy) {
+        case 'shopify':
+          return await checkShopifyStore(this.fetcher, url.origin, variantSlug, ctx);
+        case 'magento':
+          return await checkMagentoStore(this.fetcher, url.origin, variantSlug, ctx);
+        default:
+          return await checkJsonLdStorefront(this.fetcher, storefrontFetchUrl(listing.url), variantSlug, ctx);
+      }
     } catch (error) {
       return {
         status: 'error',
         priceThb: listing.currentPriceThb,
         latencyMs: Date.now() - start,
-        rawEvidence: 'Network request failed',
-        error: error instanceof Error ? error.message : 'Unknown error',
+        rawEvidence: `${strategy} check failed`,
+        error: error instanceof Error ? sanitizeUntrustedText(error.message, 200) : 'Unknown error',
       };
     }
   }

@@ -17,6 +17,7 @@ import { AuthService } from './auth.js';
 import { AssistedCartOrchestrator } from './cart-orchestrator.js';
 import { reserveEventBus } from './event-bus.js';
 import { StockMonitorService } from './monitor-engine.js';
+import { WebhookNotifier } from './notifier.js';
 import { NatureReservationService } from './nature-engine.js';
 
 export interface ReserveRuntimeDeps {
@@ -38,6 +39,7 @@ export class ReserveRuntime {
   public readonly stockMonitor: StockMonitorService;
   public readonly cartOrchestrator: AssistedCartOrchestrator;
   public readonly natureService: NatureReservationService;
+  public readonly notifier: WebhookNotifier;
   private bootstrapped = false;
 
   constructor(private readonly deps: ReserveRuntimeDeps) {
@@ -45,6 +47,38 @@ export class ReserveRuntime {
     this.stockMonitor = new StockMonitorService(deps.db, deps.monitorAdapters);
     this.cartOrchestrator = new AssistedCartOrchestrator(deps.db, deps.cartAdapters);
     this.natureService = new NatureReservationService(deps.db, [deps.natureAdapter]);
+    this.notifier = new WebhookNotifier(deps.db);
+    // Persist events so other processes sharing this SQLite file (web SSE <-> worker) see them,
+    // and push notifications to the operator's webhook from whichever process created them.
+    reserveEventBus.attachOutbox(deps.db);
+    reserveEventBus.setNotificationSink((n) => this.notifier.dispatch(n));
+  }
+
+  /**
+   * Months the nature poll should cover: the current Thai month plus every month
+   * that holds a preferred/alternative date of an active plan, clipped to the season.
+   */
+  getNatureMonthsToPoll(nowMs = Date.now()): string[] {
+    const target =
+      this.deps.db.listNatureTargets().find((t) => t.id === this.deps.defaultNatureTarget.id) ??
+      this.deps.defaultNatureTarget;
+    const today = new Date(nowMs + 7 * 3600 * 1000).toISOString().slice(0, 10);
+    const months = new Set<string>([today.slice(0, 7)]);
+    for (const plan of this.deps.db.listNaturePlans()) {
+      if (plan.targetId !== target.id || plan.status === 'cancelled') continue;
+      for (const d of [plan.preferredDate, ...plan.alternativeDates]) {
+        if (d >= today) months.add(d.slice(0, 7));
+      }
+    }
+    const seasonStartMonth = target.seasonStart.slice(0, 7);
+    const seasonEndMonth = target.seasonEnd.slice(0, 7);
+    const inSeason = [...months].filter((m) => m >= seasonStartMonth && m <= seasonEndMonth).sort();
+    return inSeason.length > 0 ? inSeason : [today.slice(0, 7)];
+  }
+
+  /** Waits for in-flight webhook deliveries (used before a short-lived process exits). */
+  async flushNotifications(): Promise<void> {
+    await this.notifier.flush();
   }
 
   async bootstrap(allowLiveNetwork = false): Promise<void> {
